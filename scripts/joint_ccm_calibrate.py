@@ -8,8 +8,16 @@
   2. 在原版 sRGB 输出上用模板扫描定位 4x6 网格 (find_grid), 失败退 detect_grid
   3. 线性域采样 24 块, 排除饱和块 (obs.max() > 0.98)
   4. 3 图有效块堆叠 -> lstsq 拟合 ref_linear = M_joint @ obs_linear, 存 ccm_joint_raw.yml
-  5. LOO 交叉验证 (2 拟合 / 1 验证): 预测留出图 -> sRGB ΔE (均值/中位/最大)
-  6. 渲染 {label}_joint.png, 与 orig / 现有单图 CCM 同锚点采样 -> 渲染域 ΔE 汇总表
+  5. LOO 交叉验证 (2 拟合 / 1 验证): 预测留出图 -> ΔE_RGB + Lab ΔE76/ΔE2000
+  6. 渲染 {label}_joint.png, 与 orig / 现有单图 CCM 同锚点采样 -> 渲染域三项口径汇总表
+
+口径说明 (见 color_metrics.py):
+  ΔE_RGB = sRGB 三通道欧氏距离, 量纲 0-255。**不是 ΔE**, 不可与 ΔE2000 的 JND 比较。
+           本脚本历史上误称其为 ΔE; 现全部正名为 ΔE_RGB。
+  ΔE76 / ΔE2000 = CIELAB 真色差 (sRGB->线性->XYZ(D65)->Lab)。汇报用这两个。
+
+白平衡口径: 全部渲染走 3A 入口 (execute()), AWB 实测增益生效 —— 与交付的
+  A/B 图、消融图同口径。见 run_standard 的 docstring。
   7. 生成 orig vs joint 并排对比图
 
 用法: python joint_ccm_calibrate.py
@@ -29,6 +37,7 @@ sys.path.insert(0, os.path.join(ROOT, "experiments"))
 
 from infinite_isp import InfiniteISP
 from detect_colorchecker import X_RITE_SRGB, sample_patch, imread_u
+import color_metrics as cm
 
 OUT_DIR = os.path.join(ROOT, "visual_compare", "outputs")
 CONFIGS_DIR = os.path.join(ROOT, "visual_compare", "configs")
@@ -63,8 +72,8 @@ def fit_ccm(obs_linear, ref_linear):
     return M.T
 
 # ---------- 网格定位 (validate_ccm_raw 同款) ----------
-def grid_de(img, ax, ay, dx, dy, half=28):
-    de = np.zeros(24)
+def grid_de_rgb(img, ax, ay, dx, dy, half=28):
+    de_rgb = np.zeros(24)
     for r in range(4):
         for c in range(6):
             cx, cy = ax + c * dx, ay + r * dy
@@ -73,17 +82,29 @@ def grid_de(img, ax, ay, dx, dy, half=28):
             if y2 <= y1 or x2 <= x1:
                 return 1e9, None
             obs = img[y1:y2, x1:x2].mean(axis=(0, 1))
-            de[r * 6 + c] = np.linalg.norm(obs - REF[r * 6 + c])
-    return de.mean(), de
+            de_rgb[r * 6 + c] = np.linalg.norm(obs - REF[r * 6 + c])
+    return de_rgb.mean(), de_rgb
 
 def find_grid(img, dx=DXDY[0], dy=DXDY[1]):
     best = (1e9, None, None)
     for ay in range(150, 1200, 30):
         for ax in range(200, 1900, 30):
-            score, de = grid_de(img, ax, ay, dx, dy)
+            score, de_rgb = grid_de_rgb(img, ax, ay, dx, dy)
             if score < best[0]:
-                best = (score, (ax, ay), de)
+                best = (score, (ax, ay), de_rgb)
     return best
+
+
+def render_metrics(img, ax, ay, dx, dy, half=28):
+    """渲染域三项口径。返回 (ΔE_RGB 均值, ΔE76 均值, ΔE2000 均值, obs(24,3))。
+
+    采样半宽 = 28，与 grid_de_rgb 一致，保证与历史 ΔE_RGB 数字可比。
+    """
+    obs = np.array([sample_patch(img, ax + c * dx, ay + r * dy, half)
+                    for r in range(4) for c in range(6)])
+    m = cm.all_metrics(obs, REF)
+    return (m["delta_e_rgb"].mean(), m["delta_e_76"].mean(),
+            m["delta_e_2000"].mean(), obs)
 
 # ---------- 线性观察值 ----------
 def get_linear_img(config_path):
@@ -149,27 +170,35 @@ def build_config(name, raw_filename, ccm_yml=None, saturation_gain=None):
     return p
 
 def run_standard(config_path, data_path):
+    """渲染一整条 pipeline, 返回 (RGB uint8, 耗时)。
+
+    **走 3A 入口** —— 与 `isp_pipeline.py` 完全同路: `execute()` 会调
+    `execute_with_3a_statistics()`, 把 AWB 实测增益写回 WB 并迭代 AE 直到收敛,
+    最后再跑一遍出图。这是 pipeline 的真实产品行为。
+
+    历史坑: 旧版这里直接调 `isp.run_pipeline(visualize_output=True)`, 它**不调用**
+    `load_3a_statistics()`, 于是 AWB 算完的结果被静默丢弃、WB 退回 config 里的静态
+    `r_gain/b_gain`(1.24609/2.80859)。而交付的 A/B 图与消融图是跑 `isp_pipeline.py`
+    子进程生成的(=3A 口径, b_gain 实测 3.2365) —— 两套产物因此口径分裂, 同一张
+    ColorChecker orig 渲染出 ΔE_RGB 63.3 (静态) vs 57.0 (3A)。现统一到 3A。
+    """
     isp = InfiniteISP(data_path=data_path, config_path=config_path)
-    isp.load_raw()
     cwd = os.getcwd()
     os.chdir(ISP_DIR)
     try:
         t0 = time.time()
-        isp.run_pipeline(visualize_output=True)
+        isp.execute()
         dt = time.time() - t0
         files = glob.glob(os.path.join("out_frames", f"{isp.out_file}_*.png"))
         if not files:
             return None, dt
-        latest = max(files, key=os.path.getctime)
-        data = np.fromfile(latest, dtype=np.uint8)
-        img = cv2.imdecode(data, cv2.IMREAD_COLOR)
-        return cv2.cvtColor(img, cv2.COLOR_BGR2RGB), dt
+        return imread_u(max(files, key=os.path.getctime)), dt
     finally:
         os.chdir(cwd)
 
 # ---------- 汇总工具 ----------
-def de_stats(de):
-    return de.mean(), np.median(de), de.max()
+def de_stats(de_rgb):
+    return de_rgb.mean(), np.median(de_rgb), de_rgb.max()
 
 def print_matrix(title, M):
     print(f"  {title}")
@@ -208,14 +237,14 @@ def main():
         orig = imread_u(os.path.join(OUT_DIR, f"{label}_orig.png"))
         if orig is None:
             print(f"  ERROR: {label}_orig.png 读取失败"); return
-        score_o, anchor, de_o = find_grid(orig)
+        score_o, anchor, de_rgb_o = find_grid(orig)
         if anchor is None:
             print(f"  ERROR: {label} 模板网格定位失败 (尝试 detect_grid 退回)"); return
         ax, ay = anchor
         obs = np.array([sample_patch(linear, ax + c * DXDY[0], ay + r * DXDY[1])
                         for r in range(4) for c in range(6)])
         valid = obs.max(axis=1) <= SAT_MAX
-        print(f"     锚点=({ax},{ay})  orig渲染ΔE={score_o:5.1f}  饱和排除 {24 - valid.sum()}/24 块")
+        print(f"     锚点=({ax},{ay})  orig渲染ΔE_RGB={score_o:5.1f}  饱和排除 {24 - valid.sum()}/24 块")
         data.append(dict(label=label, fname=fname, obs=obs, valid=valid,
                          anchor=anchor, de_orig_render=score_o))
 
@@ -242,7 +271,10 @@ def main():
 
     # 3. LOO 交叉验证 (线性域, 每折 M_k 由另 2 张拟合)
     print("\n[3] LOO 交叉验证 (2 拟合 / 1 验证, 线性域观察值直接测)")
-    print(f"  {'留出图':<24} {'无CCM ΔE':>9} {'LOO预测 ΔE':>10} {'中位':>6} {'最大':>6} {'改善':>7}")
+    print(f"  {'留出图':<24} {'无CCM':>7} {'LOO预测':>8} {'中位':>6} {'最大':>6} {'改善':>7}"
+          f"   {'ΔE76':>7} {'ΔE2000':>7}")
+    print(f"  {'':<24} {'(ΔE_RGB 0-255)':>7} {'(ΔE_RGB)':>8} {'':>6} {'':>6} {'':>7}"
+          f"   {'(CIELAB)':>7} {'(CIELAB)':>7}")
     loo_rows = []
     for i, d in enumerate(data):
         A_tr, B_tr = [], []
@@ -256,23 +288,33 @@ def main():
         v = d["valid"]
         no_ccm_srgb = lin2srgb(obs)
         pred_srgb = lin2srgb(np.clip(obs @ M_k.T, 0, 1))
-        de0 = np.linalg.norm(no_ccm_srgb[v] - REF[v], axis=1)
-        de_k = np.linalg.norm(pred_srgb[v] - REF[v], axis=1)
-        m, md, mx = de_stats(de_k)
-        impr = (1 - de_k.mean() / de0.mean()) * 100
-        loo_rows.append((d["label"], de_k.mean()))
-        print(f"  {d['label']:<24} {de0.mean():>7.1f} {m:>10.1f} {md:>6.1f} {mx:>6.1f} {impr:>6.1f}%")
+        de_rgb_0 = cm.delta_e_rgb(no_ccm_srgb[v], REF[v])
+        de_rgb_k = cm.delta_e_rgb(pred_srgb[v], REF[v])
+        m, md, mx = de_stats(de_rgb_k)
+        impr = (1 - de_rgb_k.mean() / de_rgb_0.mean()) * 100
+        # Lab 口径（汇报用）: 预测 sRGB -> Lab, 与 X-Rite 参考 Lab 比
+        lab_ref = cm.srgb_to_lab(REF[v])
+        lab_pred = cm.srgb_to_lab(pred_srgb[v])
+        de_76_k = cm.delta_e_76(lab_pred, lab_ref).mean()
+        de_2000_k = cm.delta_e_2000(lab_pred, lab_ref).mean()
+        loo_rows.append((d["label"], de_rgb_k.mean()))
+        print(f"  {d['label']:<24} {de_rgb_0.mean():>7.1f} {m:>8.1f} {md:>6.1f} {mx:>6.1f} {impr:>6.1f}%"
+              f"   {de_76_k:>7.1f} {de_2000_k:>7.1f}")
 
-    # 4. M_joint 每图线性域 ΔE
-    print("\n[4] M_joint 在每图的线性域 ΔE (预测全部 24 块)")
-    print(f"  {'图像':<24} {'ΔE(valid)':>10} {'ΔE(全部24)':>11}")
+    # 4. M_joint 每图线性域口径 (ΔE_RGB + Lab)
+    print("\n[4] M_joint 在每图的口径 (预测全部 24 块)")
+    print(f"  {'图像':<24} {'ΔE_RGB(v)':>10} {'ΔE_RGB(24)':>11} {'ΔE76':>7} {'ΔE2000':>7}")
     for d in data:
         obs = d["obs"]
         v = d["valid"]
         pred = lin2srgb(np.clip(obs @ M_joint.T, 0, 1))
-        de_v = np.linalg.norm(pred[v] - REF[v], axis=1)
-        de_a = np.linalg.norm(pred - REF, axis=1)
-        print(f"  {d['label']:<24} {de_v.mean():>10.1f} {de_a.mean():>11.1f}")
+        de_rgb_v = cm.delta_e_rgb(pred[v], REF[v])
+        de_rgb_a = cm.delta_e_rgb(pred, REF)
+        lab_p, lab_r = cm.srgb_to_lab(pred), cm.srgb_to_lab(REF)
+        de_76 = cm.delta_e_76(lab_p, lab_r).mean()
+        de_2000 = cm.delta_e_2000(lab_p, lab_r).mean()
+        print(f"  {d['label']:<24} {de_rgb_v.mean():>10.1f} {de_rgb_a.mean():>11.1f}"
+              f" {de_76:>7.1f} {de_2000:>7.1f}")
 
     # 5. 渲染 joint CCM
     print("\n[5] 渲染 {label}_joint.png (应用 M_joint)")
@@ -285,9 +327,13 @@ def main():
         cv2.imwrite(p, cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
         print(f"  {label:<24} {p}  ({dt:.1f}s)")
 
-    # 6. 渲染域 ΔE 汇总 (同锚点, 模板采样, 全部 24 块 -> 与 README 口径一致)
-    print("\n[6] 渲染域 ΔE 汇总 (同锚点, 24 块)")
-    print(f"  {'图像':<24} {'orig':>7} {'现有单图CCM':>10} {'M_joint':>8} {'orig→joint 改善':>15}")
+    # 6. 渲染域三项口径汇总 (同锚点, 模板采样, 全部 24 块 -> 与 README 口径一致)
+    print("\n[6] 渲染域三项口径汇总 (同锚点, 24 块)")
+    print("    ΔE_RGB = sRGB 欧氏距离 0-255 (历史口径, 非 ΔE);  ΔE76/ΔE2000 = CIELAB 真色差")
+    print(f"  {'图像':<24} {'orig':>14} {'M_joint':>14} {'改善':>7}"
+          f"   {'ΔE2000 orig':>11} {'M_joint':>8}")
+    print(f"  {'':<24} {'(ΔE_RGB)':>14} {'(ΔE_RGB)':>14} {'':>7}"
+          f"   {'(CIELAB)':>11} {'(CIELAB)':>8}")
     joint_rows = []
     for d in data:
         label = d["label"]
@@ -295,13 +341,16 @@ def main():
         col = imread_u(os.path.join(OUT_DIR, f"{label}_color.png"))
         joint = imread_u(os.path.join(OUT_DIR, f"{label}_joint.png"))
         ax, ay = d["anchor"]
-        de_o, _ = grid_de(orig, ax, ay, *DXDY)
-        de_j, _ = grid_de(joint, ax, ay, *DXDY)
-        de_c = grid_de(col, ax, ay, *DXDY)[0] if col is not None else None
-        impr = (1 - de_j / de_o) * 100
-        joint_rows.append((label, de_o, de_j, impr))
-        de_c_s = f"{de_c:5.1f}" if de_c is not None else "   n/a"
-        print(f"  {label:<24} {de_o:>5.1f} {de_c_s:>10} {de_j:>6.1f}   {impr:>6.1f}%")
+        de_rgb_o, d76_o, d00_o, _ = render_metrics(orig, ax, ay, *DXDY)
+        de_rgb_j, d76_j, d00_j, _ = render_metrics(joint, ax, ay, *DXDY)
+        de_rgb_c = render_metrics(col, ax, ay, *DXDY)[0] if col is not None else None
+        impr = (1 - de_rgb_j / de_rgb_o) * 100
+        joint_rows.append((label, de_rgb_o, de_rgb_j, impr))
+        de_rgb_c_s = f"{de_rgb_c:5.1f}" if de_rgb_c is not None else "n/a"
+        print(f"  {label:<24} {de_rgb_o:>14.1f} {de_rgb_j:>14.1f} {impr:>6.1f}%"
+              f"   {d00_o:>11.1f} {d00_j:>8.1f}      (单图CCM ΔE_RGB={de_rgb_c_s})")
+        print(f"  {'':<24} {'':>14} {'':>14} {'':>7}"
+              f"   {'ΔE76:':>6} {d76_o:>4.1f} -> {d76_j:<5.1f}")
 
     # 7. 并排对比图 orig vs joint
     print("\n[7] 生成 orig vs joint 对比图")
@@ -333,10 +382,10 @@ def main():
     # 8. 断言
     print("\n[8] 验证断言")
     ok = True
-    for label, de_o, de_j, impr in joint_rows:
-        good = de_j < de_o
+    for label, de_rgb_o, de_rgb_j, impr in joint_rows:
+        good = de_rgb_j < de_rgb_o
         ok &= good
-        print(f"  {label}: M_joint 渲染ΔE {de_j:.1f} < orig {de_o:.1f}  ->  {'PASS' if good else 'FAIL'}")
+        print(f"  {label}: M_joint 渲染ΔE_RGB {de_rgb_j:.1f} < orig {de_rgb_o:.1f}  ->  {'PASS' if good else 'FAIL'}")
     for label, de_loo in loo_rows:
         d = next(x for x in data if x["label"] == label)
         v = d["valid"]

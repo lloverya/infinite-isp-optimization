@@ -147,7 +147,7 @@ def main(argv=None):
         cfg = J.build_config(f"linear_{label}", fname)
         linear, bit = J.get_linear_img(cfg)
         orig = J.imread_u(os.path.join(J.OUT_DIR, f"{label}_orig.png"))
-        score, anchor, de = J.find_grid(orig)
+        score, anchor, de_rgb = J.find_grid(orig)
         ax, ay = anchor
         obs = np.array([J.sample_patch(linear, ax + c * J.DXDY[0], ay + r * J.DXDY[1])
                         for r in range(4) for c in range(6)])
@@ -175,7 +175,7 @@ def main(argv=None):
     res = least_squares(r, M0.ravel(), method="lm", max_nfev=3000, ftol=1e-12, xtol=1e-12, gtol=1e-12)
     n1 = np.linalg.norm(res.fun)
     if res.nfev < 5 or n1 >= n0 * 0.999:
-        # LM 卡死(离散/平坦) -> 退到 Powell(无梯度) 直接最小化均方ΔE
+        # LM 卡死(离散/平坦) -> 退到 Powell(无梯度) 直接最小化均方ΔE_RGB
         print(f"  LM 未收敛 (nfev={res.nfev}, {n0:.1f}->{n1:.1f}), 改用 Powell")
         def obj(m):
             return np.mean(r(m) ** 2)
@@ -202,7 +202,7 @@ def main(argv=None):
         yaml.dump(calib, f, allow_unicode=True)
     print(f"  已保存: {out_yml}")
 
-    # 5. 渲染 + 测 ΔE (渲染配置同时注入 saturation_gain)
+    # 5. 渲染 + 测 ΔE_RGB (渲染配置同时注入 saturation_gain)
     sfx = tag.replace("_n3", "")          # 图文件后缀只带 gain (中性权重不改变渲染)
     print(f"\n[渲染] {{label}}_e2e{sfx}.png")
     for label, fname in J.RAW_LABELS:
@@ -213,18 +213,18 @@ def main(argv=None):
                         cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
             print(f"  {label:<24} done ({dt:.1f}s)")
 
-    print("\n[对比] 渲染域 ΔE (同锚点)")
+    print("\n[对比] 渲染域 ΔE_RGB (同锚点)")
     print(f"  {'图像':<24} {'orig':>7} {'线性域M_joint':>12} {'端到端M_e2e':>10} {'orig→e2e':>8}")
     for d in data:
         label = d["label"]
         ax, ay = d["anchor"]
-        de_o, _ = J.grid_de(J.imread_u(os.path.join(J.OUT_DIR, f"{label}_orig.png")), ax, ay, *J.DXDY)
-        de_j, _ = J.grid_de(J.imread_u(os.path.join(J.OUT_DIR, f"{label}_joint.png")), ax, ay, *J.DXDY)
-        de_e, _ = J.grid_de(J.imread_u(os.path.join(J.OUT_DIR, f"{label}_e2e{sfx}.png")), ax, ay, *J.DXDY)
-        print(f"  {label:<24} {de_o:>5.1f} {de_j:>12.1f} {de_e:>10.1f} {(1 - de_e / de_o) * 100:>7.1f}%")
+        de_rgb_o, _ = J.grid_de_rgb(J.imread_u(os.path.join(J.OUT_DIR, f"{label}_orig.png")), ax, ay, *J.DXDY)
+        de_rgb_j, _ = J.grid_de_rgb(J.imread_u(os.path.join(J.OUT_DIR, f"{label}_joint.png")), ax, ay, *J.DXDY)
+        de_rgb_e, _ = J.grid_de_rgb(J.imread_u(os.path.join(J.OUT_DIR, f"{label}_e2e{sfx}.png")), ax, ay, *J.DXDY)
+        print(f"  {label:<24} {de_rgb_o:>5.1f} {de_rgb_j:>12.1f} {de_rgb_e:>10.1f} {(1 - de_rgb_e / de_rgb_o) * 100:>7.1f}%")
 
-    # 6. 端到端 M 在每图逐块 ΔE (只列最差块, 对照线性域 M_joint)
-    print("\n[逐块] 每图最差 5 块 (端到端 M_e2e vs 线性域 M_joint 的 ΔE)")
+    # 6. 端到端 M 在每图逐块 ΔE_RGB (只列最差块, 对照线性域 M_joint)
+    print("\n[逐块] 每图最差 5 块 (端到端 M_e2e vs 线性域 M_joint 的 ΔE_RGB)")
     names = ['深肤','浅肤','蓝天','绿叶','蓝花','蓝绿','橙','紫蓝','中红','紫','黄绿','橙黄',
              '蓝','绿','红','黄','品红','青','白','灰8','灰65','灰5','灰35','黑']
     for d in data:
@@ -232,14 +232,14 @@ def main(argv=None):
         ax, ay = d["anchor"]
         img_e = J.imread_u(os.path.join(J.OUT_DIR, f"{label}_e2e{sfx}.png"))
         img_j = J.imread_u(os.path.join(J.OUT_DIR, f"{label}_joint.png"))
-        de_e = np.array([np.linalg.norm(J.sample_patch(img_e, ax + c * J.DXDY[0], ay + r * J.DXDY[1]) - REF[i])
+        de_rgb_e = np.array([np.linalg.norm(J.sample_patch(img_e, ax + c * J.DXDY[0], ay + r * J.DXDY[1]) - REF[i])
                          for i, (r, c) in enumerate([(r, c) for r in range(4) for c in range(6)])])
-        de_j = np.array([np.linalg.norm(J.sample_patch(img_j, ax + c * J.DXDY[0], ay + r * J.DXDY[1]) - REF[i])
+        de_rgb_j = np.array([np.linalg.norm(J.sample_patch(img_j, ax + c * J.DXDY[0], ay + r * J.DXDY[1]) - REF[i])
                          for i, (r, c) in enumerate([(r, c) for r in range(4) for c in range(6)])])
-        order = np.argsort(-de_e)[:5]
+        order = np.argsort(-de_rgb_e)[:5]
         print(f"  {label}:")
         for i in order:
-            print(f"    #{i+1:02d} {names[i]:<3} ΔE e2e={de_e[i]:5.1f}  (线性域M_joint={de_j[i]:5.1f})")
+            print(f"    #{i+1:02d} {names[i]:<3} ΔE_RGB e2e={de_rgb_e[i]:5.1f}  (线性域M_joint={de_rgb_j[i]:5.1f})")
 
     return 0
 
