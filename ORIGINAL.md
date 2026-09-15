@@ -43,8 +43,11 @@ dependency is real — install `opencv-python` to run the patched modules.
 - **Denoise patch, bit-identical end-to-end:** the modified pipeline output
   (`1536×2592×3` uint8) equals the original pipeline output byte-for-byte
   (`verify_patch_end2end.py` → `bit-identical: True`, max diff = 0).
-- **CCM, quantified:** rendered-domain ColorChecker ΔE 63 → 17 (all 3 charts);
-  real-scene clipping ~33% → ≤2.2% (all 5 scenes).
+- **CCM, quantified:** rendered-domain ColorChecker ΔE2000 10.6 → 3.3 (ΔE76 20.1 → 5.3,
+  ΔE_RGB 58.4 → 15.7; 3-chart mean, −68%); real-scene clipping 2.7–24.1% → ≤1.0% (all 5 scenes).
+  All numbers and rendered artifacts use one configuration — full module set,
+  `platform.render_3a: true`, `auto_white_balance.algorithm: norm_2`. Rationale in
+  [`scripts/README.md`](scripts/README.md) → "Render configuration".
 
 ## License of this work
 

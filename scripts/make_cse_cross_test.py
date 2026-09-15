@@ -10,6 +10,11 @@ CSE 饱和度 × CCM 交叉消融测试。
 拼成 2×2 消融矩阵：行=CCM(原/优化)，列=CSE饱和(1.5/1.0)。
 结果放 result/04_测试图像对比/CSE交叉测试/<图名>.png。
 结束后恢复两项目的 configs.yml 与 isp_pipeline.py。
+
+渲染口径：完整模块集 + platform.render_3a=true + auto_white_balance.algorithm=norm_2，
+与仓库其它交付图一致。用 norm_2 而非 pca 的原因见 scripts/README.md 的"渲染口径"节
+（pca 在 ColorChecker 上白点估偏，中性块渲染成 [140 142 158] 蓝偏；
+ norm_2 给出 [142 142 143] 正确中性，色准评估才不被 AWB 的偏差污染）。
 """
 import os, sys, glob, re, time, subprocess
 import numpy as np
@@ -34,9 +39,9 @@ X_RITE = np.array([
 ], dtype=float)
 DXDY = (218, 207)  # 模板扫描网格间隔 (validate_ccm_raw 标定)
 
-def grid_de(img, ax, ay, dx=DXDY[0], dy=DXDY[1], half=28):
-    """在渲染图 img 上以 (ax,ay) 为锚点采样 24 块，返回 (平均 ΔE, 逐块 ΔE)。"""
-    de = np.zeros(24)
+def grid_de_rgb(img, ax, ay, dx=DXDY[0], dy=DXDY[1], half=28):
+    """在渲染图 img 上以 (ax,ay) 为锚点采样 24 块，返回 (平均 ΔE_RGB, 逐块 ΔE_RGB)。"""
+    de_rgb = np.zeros(24)
     for r in range(4):
         for c in range(6):
             cx, cy = ax + c * dx, ay + r * dy
@@ -45,15 +50,15 @@ def grid_de(img, ax, ay, dx=DXDY[0], dy=DXDY[1], half=28):
             if y2 <= y1 or x2 <= x1:
                 return 1e9, None
             obs = img[y1:y2, x1:x2].mean(axis=(0, 1))
-            de[r * 6 + c] = np.linalg.norm(obs - X_RITE[r * 6 + c])
-    return de.mean(), de
+            de_rgb[r * 6 + c] = np.linalg.norm(obs - X_RITE[r * 6 + c])
+    return de_rgb.mean(), de_rgb
 
 def find_grid(img, dx=DXDY[0], dy=DXDY[1]):
-    """模板扫描定位 4x6 ColorChecker 网格，返回 (最小平均ΔE, 锚点)。"""
+    """模板扫描定位 4x6 ColorChecker 网格，返回 (最小平均ΔE_RGB, 锚点)。"""
     best = (1e9, None)
     for ay in range(150, 1200, 30):
         for ax in range(200, 1900, 30):
-            score, _ = grid_de(img, ax, ay, dx, dy)
+            score, _ = grid_de_rgb(img, ax, ay, dx, dy)
             if score < best[0]:
                 best = (score, (ax, ay))
     return best
@@ -113,12 +118,13 @@ def run_pipeline(proj):
         raise RuntimeError("no new output png in %s" % proj)
     return max(new, key=os.path.getmtime), parsed
 
-# A/B 实测的基线输出（E@1.5 / D@1.0），固定文件名避免被新跑的输出污染
+# A/B 实测的基线输出（E@1.5 / D@1.0），固定文件名避免被新跑的输出污染。
+# 文件名 = 上一轮 make_ab_render3a.py 跑出的统一口径(完整模块+render_3a+norm_2)输出，重跑 A/B 后需同步更新。
 BASELINE_FILES = {
-    ("E", "ColorChecker"): r"Out_ColorChecker_2592x1536_12bits_RGGB_20260831_172849.png",
-    ("D", "ColorChecker"): r"Out_ColorChecker_2592x1536_12bits_RGGB_20260831_172915.png",
-    ("E", "Indoor1"):      r"Out_Indoor1_2592x1536_12bit_RGGB_20260831_173004.png",
-    ("D", "Indoor1"):      r"Out_Indoor1_2592x1536_12bit_RGGB_20260831_173030.png",
+    ("E", "ColorChecker"): r"Out_ColorChecker_2592x1536_12bits_RGGB_20260915_192149.png",
+    ("D", "ColorChecker"): r"Out_ColorChecker_2592x1536_12bits_RGGB_20260915_192215.png",
+    ("E", "Indoor1"):      r"Out_Indoor1_2592x1536_12bit_RGGB_20260915_192304.png",
+    ("D", "Indoor1"):      r"Out_Indoor1_2592x1536_12bit_RGGB_20260915_192329.png",
 }
 
 def baseline_path(tag, name):
@@ -151,7 +157,7 @@ def make_matrix(name, panels, out_path):
     f_title = ImageFont.truetype(FONT, 27)
     f_sub = ImageFont.truetype(FONT, 19)
     f_badge = ImageFont.truetype(FONT, 24)
-    title = "AWB = PCA  |  %s  |  CCM x CSE saturation" % name
+    title = "AWB = norm_2  |  %s  |  CCM x CSE saturation" % name
     tw = dr.textlength(title, font=f_title)
     dr.text(((cw - tw) / 2, 8), title, fill=(20, 20, 20), font=f_title)
     # 列头：saturation 1.5 | 1.0（行信息由每个面板的徽标承载）

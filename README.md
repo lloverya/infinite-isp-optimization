@@ -7,7 +7,7 @@ reference ISP pipeline (Python), Apache-2.0. Two independent directions:
 | # | Direction | What changed | Result |
 |---|---|---|---|
 | **A** | Denoise **speed** | 2 module files rewritten (redundant computation removed) | **2.2×** end-to-end, **bit-identical** output; up to **4.7×** visually lossless |
-| **B** | **Camera-level** color accuracy (CCM) | Configuration only — no module code touched | ColorChecker ΔE **63 → 17**; real-scene clipping **~33% → <2.2%** |
+| **B** | **Camera-level** color accuracy (CCM) | Configuration only — no module code touched | 3-chart mean ΔE2000 **10.6 → 3.3** (−68%); real-scene clipping **2.7–24.1% → 0.3–1.0%** |
 
 The two directions are independent: **A is lossless** (bit-identical, verifiable),
 **B deliberately changes color** (this is why A/B PSNR is finite rather than ∞).
@@ -79,13 +79,14 @@ PSNR ≥ 49 dB ⇔ pixel RMS < 0.9/255, below the visible threshold.
 
 ---
 
-## B. Camera-level CCM color calibration — ΔE 63 → 17
+## B. Camera-level CCM color calibration — ΔE2000 10.6 → 3.3
 
 ### Problem
 
 The out-of-box CCM is not calibrated for this sensor: rendering a ColorChecker
-RAW gives **ΔE ≈ 63** and visibly wrong saturated colors (red `[244,6,67]` renders
-magenta). The root cause is structural:
+RAW gives **ΔE2000 ≈ 11.0** (ΔE_RGB ≈ 61) and visibly wrong saturated colors
+(red `[200,27,0]` renders far too saturated, and the neutral white patch comes
+out `[190,202,178]` — dark and green). The root cause is structural:
 
 > The pipeline applies CSE (color saturation enhancement) **after gamma**, scaling
 > YUV chroma by `saturation_gain: 1.5`. The CCM chroma gain + a second ×1.5
@@ -93,15 +94,16 @@ magenta). The root cause is structural:
 > gamut — so a new CCM alone cannot fix it; **CCM and saturation_gain must be
 > calibrated together**.
 
-Real scenes confirm it is a global effect, not a test-card artifact: 6–35% of
-pixels are clipped to a pure color on all 5 built-in scenes.
+Real scenes confirm it is a global effect, not a test-card artifact: 2.7–24.1% of
+pixels are clipped to a pure color on all 5 built-in scenes (worst: 24.1% on a
+warm-lit indoor scene).
 
 ### Method
 
 1. **Joint linear-domain calibration** (`scripts/joint_ccm_calibrate.py`) — fit
    one camera-level 3×3 CCM on 72 non-saturated patches of 3 ColorChecker RAWs
    (different ISO/lighting), with leave-one-out cross-validation (2 fit /
-   1 predict): each fold drops ΔE ~60 → 18–20, so it generalizes, not overfits.
+   1 predict): each fold drops ΔE2000 13.5–15.0 → 3.9–4.0, so it generalizes, not overfits.
 2. **Key insight — the linear-domain fit misses the pipeline's nonlinearity.**
    The real chain is
    `CCM → gamma LUT (4096, non-sRGB) → CSC (BT.601, CSE ×1.5) → RGBC → 8bit`.
@@ -115,31 +117,68 @@ pixels are clipped to a pure color on all 5 built-in scenes.
 
 ### Results
 
-ColorChecker rendered-domain ΔE (24 patches, same anchors):
+ColorChecker rendered-domain color difference (24 patches, same anchors).
+Metrics (`scripts/color_metrics.py`, pure NumPy): **ΔE_RGB** = sRGB 0-255 Euclidean
+**distance, *not* a ΔE** — it is the differentiable end-to-end loss; **ΔE76** /
+**ΔE2000** = real CIELAB color differences (JND≈2) — the reporting metrics.
 
-| Chart image | Original | M_joint (linear) | **M_e2e (sat 1.0)** |
-|---|---|---|---|
-| ColorChecker | 63.3 | 37.1 | **17.3** |
-| ISO2500 | 57.8 | 39.7 | **16.4** |
-| 100DPs | 62.5 | 37.3 | **16.8** |
+| Chart image | Metric | Original | M_joint (linear) | **M_e2e (sat 1.0)** |
+|---|---|---|---|---|
+| ColorChecker | ΔE_RGB | 61.1 | 36.9 | **15.7** |
+| | ΔE76 | 20.4 | 15.3 | **5.3** |
+| | **ΔE2000** | 11.0 | 6.5 | **3.3** |
+| ISO2500 | ΔE_RGB | 54.1 | 38.1 | **15.5** |
+| | ΔE76 | 19.7 | 15.5 | **5.3** |
+| | **ΔE2000** | 10.0 | 7.2 | **3.3** |
+| 100DPs | ΔE_RGB | 60.0 | 37.7 | **16.0** |
+| | ΔE76 | 20.2 | 15.5 | **5.4** |
+| | **ΔE2000** | 10.8 | 6.7 | **3.4** |
 
-Saturated patches all fixed: red `[244,6,67]` magenta → `[190,46,77]`; orange,
-blue, magenta, mid-red hues all corrected; gray patches ΔE ≈ 3.
+**3-chart mean: ΔE2000 10.6 → 3.3 (−68%), ΔE76 20.1 → 5.3 (−73%), ΔE_RGB 58.4 → 15.7 (−73%).**
+
+Saturated patches all fixed (rendered → X-Rite): red `[200,27,0]` → `[192,46,79]`
+(target `[175,54,60]`); moderate red `[208,61,1]` → `[206,85,111]`; cyan
+`[0,117,196]` → `[30,133,173]`; blue `[5,45,191]` → `[41,63,154]`. The neutral
+gray ramp goes ΔE2000 8.5–15.4 → **0.7–3.4** (the white patch alone renders
+`[190,202,178]` before, `[228,227,226]` after). Worst remaining patch is #15 red
+(ΔE2000 6.6–7.1) — the classic weak spot of a 3×3 matrix: reaching a gamut corner
+needs more chroma gain than the neutral axis tolerates.
 
 Real-scene generalization (5 built-in scenes, % pixels clipped to pure color):
 
 | Scene | Original | M_joint | **M_e2e (sat 1.0)** |
 |---|---|---|---|
-| Indoor1 | 32.9% | — | **0.5%** |
-| Outdoor1 | 34.9% | 11.0% | **2.0%** |
-| Outdoor2 | 17.9% | — | **1.5%** |
-| Outdoor3 | 6.0% | — | **0.9%** |
-| Outdoor4 | 15.2% | — | **2.2%** |
+| Indoor1 | 24.1% | 1.1% | **0.5%** |
+| Outdoor1 | 3.0% | 0.5% | **0.3%** |
+| Outdoor2 | 2.7% | 0.9% | **0.3%** |
+| Outdoor3 | 5.4% | 1.5% | **1.0%** |
+| Outdoor4 | 4.3% | 1.6% | **1.0%** |
 
-Why M_e2e wins: M_joint (pure linear fit) looks great indoors but blows out on
-outdoor pure-color scenes (11% clipping, purple sky) — the same gamut-overflow
-mechanism as the chart. M_e2e models the full chain, so it is stable on all 5
-scenes (clipping ≤ 2.2%, black-truncated pixels 0.03% vs 2.15%).
+Why M_e2e: on **scene clipping** both calibrated matrices already do the job
+(≤1.6% vs ≤1.0%) — M_e2e's advantage is **chart color accuracy**: ΔE2000 3.3–3.4
+against M_joint's 6.5–7.2, roughly half the error. M_joint is the simpler,
+slightly-less-accurate alternative, not a broken one. M_e2e also models the full
+chain (`CCM → gamma LUT → CSC/CSE → RGBC`), which is what lets `saturation_gain`
+drop to 1.0 without losing accuracy — measured, sat 1.0 beats the alternative
+`ts120` (`sat 1.5` + target saturation ×1.2) by ΔE2000 3.3 vs 4.8, at the cost
+of slightly lower scene saturation (0.19–0.26 vs 0.24–0.31).
+
+### Render configuration
+
+Every number and figure above comes from **one** configuration: full module set,
+`platform.render_3a: true` (the AWB-measured gains + AE loop are active), and
+`auto_white_balance.algorithm: norm_2`. `render_3a: true` matters — `run_pipeline()`
+alone never calls `load_3a_statistics()`, so AWB's gains are silently discarded and
+WB falls back to the static `r_gain`/`b_gain`; only `execute()` writes them back.
+
+`norm_2` rather than the product default `pca` because `pca` mis-estimates the white
+point on a ColorChecker (gains `b=3.2366`, neutrals rendered `[140 142 158]` — a blue
+cast) while `norm_2` gives `b=2.8098` and neutrals `[142 142 143]`. Evaluating CCM
+accuracy through a white point skewed by the card's own saturated patches is not a
+fair test — measured, that pairing costs the final matrix ΔE2000 3.3 → 6.8. The AWB
+weakness is real but belongs to AWB, so it is reported separately rather than allowed
+to contaminate the color-accuracy numbers; it is listed as a follow-up direction.
+Full rationale in [`scripts/README.md`](scripts/README.md) → "Render configuration".
 
 ---
 
@@ -157,8 +196,9 @@ scenes (clipping ≤ 2.2%, black-truncated pixels 0.03% vs 2.15%).
 ├── config/
 │   └── ccm_end2end_g100_n3_raw.yml   ← final CCM matrix (M_e2e, sat 1.0)
 ├── scripts/
-│   ├── make_ab_render3a_pca.py       A/B comparison generator (results/ab_compare)
+│   ├── make_ab_render3a.py           A/B comparison generator (results/ab_compare)
 │   ├── make_cse_cross_test.py        CCM × CSE ablation generator (results/ccm_x_cse_ablation)
+│   ├── color_metrics.py              ΔE_RGB / ΔE76 / ΔE2000 (pure NumPy, no new deps)
 │   ├── joint_ccm_calibrate.py        joint linear-domain CCM fit + LOO cross-validation
 │   ├── optimize_ccm_end2end.py       end-to-end CCM optimization (forward surrogate)
 │   └── verify_patch_end2end.py       bit-identical proof of the denoise patch
@@ -178,9 +218,15 @@ pip install -r requirements.txt          # includes opencv-python (new dependenc
 # 2) apply the CCM calibration (configuration-only):
 #    write color_correction_matrix from config/ccm_end2end_g100_n3_raw.yml
 #    into configs.yml, and set color_saturation_enhancement.saturation_gain: 1.0
+#
+#    to reproduce the numbers/figures in this repo, also set the render
+#    configuration they were measured under:
+#      platform.render_3a: true
+#      auto_white_balance.algorithm: norm_2
+#    (rationale in scripts/README.md -> "Render configuration")
 
 # 3) reproduce the results/ comparisons (adjust the two project paths in each script):
-python scripts/make_ab_render3a_pca.py   # runs both pipelines, renders A/B + PSNR
+python scripts/make_ab_render3a.py       # runs both pipelines, renders A/B + PSNR
 python scripts/make_cse_cross_test.py    # CCM × CSE 2×2 ablation
 ```
 
@@ -191,15 +237,31 @@ ISP, right: optimized ISP; top-center PSNR of the optimized output vs the
 original). The composites are rendered at full resolution (~5192 px wide, 2592×1536
 panels kept 1:1) with small labels, the original render style.
 
+PSNR (optimized vs original) is finite by construction — direction B deliberately
+changes color: 18.05 / 15.30 / 17.40 / 18.96 / 16.66 / 19.00 dB for
+ColorChecker / Indoor1 / Outdoor1–4.
+
 **ColorChecker** — the CCM recalibration fixes the oversaturated/magenta reds:
 
-![ColorChecker A/B](https://cdn.jsdelivr.net/gh/lloverya/infinite-isp-optimization@main/results/ab_compare/ColorChecker.jpg?v=2)
+![ColorChecker A/B](https://cdn.jsdelivr.net/gh/lloverya/infinite-isp-optimization@main/results/ab_compare/ColorChecker.jpg?v=3)
 
 **Indoor1**:
 
-![Indoor1 A/B](https://cdn.jsdelivr.net/gh/lloverya/infinite-isp-optimization@main/results/ab_compare/Indoor1.jpg?v=2)
+![Indoor1 A/B](https://cdn.jsdelivr.net/gh/lloverya/infinite-isp-optimization@main/results/ab_compare/Indoor1.jpg?v=3)
 
-**CCM × CSE-saturation ablation** — the 2×2 matrix showing that the calibrated
-CCM alone beats the original CCM at *any* saturation setting:
+**CCM × CSE-saturation ablation** — the 2×2 matrix (rows: original / optimized
+CCM, columns: saturation 1.5 / 1.0). It shows both changes are needed, and that
+the saturation setting dominates. ΔE_RGB on the ColorChecker (24 patches, same
+anchor):
 
-![CCM x CSE ablation](https://cdn.jsdelivr.net/gh/lloverya/infinite-isp-optimization@main/results/ccm_x_cse_ablation/ColorChecker.jpg?v=2)
+| | sat 1.5 | sat 1.0 |
+|---|---|---|
+| original CCM | 61.1 | 32.9 |
+| **optimized CCM** | 56.2 | **15.7** |
+
+Fixing the CCM alone at sat 1.5 buys only 8%; fixing the saturation alone
+(original CCM) gets to 32.9; doing both reaches 15.7. The optimized CCM wins at
+every saturation, but it is the `saturation_gain` change that unlocks most of it
+— which is exactly why the two were calibrated jointly.
+
+![CCM x CSE ablation](https://cdn.jsdelivr.net/gh/lloverya/infinite-isp-optimization@main/results/ccm_x_cse_ablation/ColorChecker.jpg?v=3)

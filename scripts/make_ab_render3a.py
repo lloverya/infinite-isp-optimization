@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-生成 render_3a=true + 白平衡算法=pca 配置下的 原ISP(E) vs 优化ISP(D) 对比图。
+生成 render_3a=true + 白平衡算法=norm_2 配置下的 原ISP(E) vs 优化ISP(D) 对比图。
+
+渲染口径：完整模块集 + platform.render_3a=true + auto_white_balance.algorithm=norm_2，
+与仓库其它交付图（visual_compare 表格、CSE 交叉测试）统一。用 norm_2 而非 pca 的原因
+见 scripts/README.md 的"渲染口径"节。
 
 流程：对每张图（ColorChecker / Indoor1 / Outdoor1-4）——
   1. 在 E(原项目) 与 D(优化项目) 的 configs.yml 里设 filename、isp_pipeline.py 里设 RAW_DATA
@@ -10,7 +14,7 @@
   5. 保存到 result/04_测试图像对比/内置RAW/<图名>/
 结束后恢复两个项目的 configs.yml 与 isp_pipeline.py。
 
-用法：python make_ab_render3a_pca.py [name_filter]
+用法：python make_ab_render3a.py [name_filter]
       name_filter 非空时只处理名称包含它的场景（如 "outdoor" 只跑 Outdoor1-4）。
 """
 import os, sys, glob, re, time, subprocess
@@ -103,7 +107,7 @@ def make_cmp(name, left, right, tE, tD, psnr_v, out_path):
     f_title = ImageFont.truetype(FONT, 30)
     f_psnr = ImageFont.truetype(FONT, 27)
     f_badge = ImageFont.truetype(FONT, 27)
-    title = "AWB = PCA  |  %s" % name
+    title = "AWB = norm_2  |  %s" % name
     tw = dr.textlength(title, font=f_title)
     dr.text(((w * 2 + gap - tw) / 2, 6), title, fill=(20, 20, 20), font=f_title)
     ptxt = "PSNR = ∞" if psnr_v == float("inf") else "PSNR = %.2f dB" % psnr_v
@@ -139,7 +143,7 @@ def main():
             print("  PSNR(opt vs orig) = %s dB" % ("∞" if p == float("inf") else "%.2f" % p))
             folder = os.path.join(RESULT, name)
             os.makedirs(folder, exist_ok=True)
-            out_path = os.path.join(folder, "compare_render3a_pca_原vs优化.png")
+            out_path = os.path.join(folder, "compare_render3a_原vs优化.png")
             make_cmp(name, a, b, times["E"], times["D"], p, out_path)
     finally:
         for tag, proj in (("E", ROOT_E), ("D", ROOT_D)):
