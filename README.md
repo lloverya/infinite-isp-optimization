@@ -1,7 +1,7 @@
 # Infinite-ISP Optimizations
 
 Performance and color-accuracy optimizations on top of the open-source
-[Infinite-ISP](https://github.com/10xEngineersTech/Infinite-ISP_ReferenceModel)
+[Infinite-ISP](https://github.com/10x-Engineers/Infinite-ISP)
 reference ISP pipeline (Python), Apache-2.0. Two independent directions:
 
 | # | Direction | What changed | Result |
@@ -11,6 +11,20 @@ reference ISP pipeline (Python), Apache-2.0. Two independent directions:
 
 The two directions are independent: **A is lossless** (bit-identical, verifiable),
 **B deliberately changes color** (this is why A/B PSNR is finite rather than ∞).
+
+> ### ✅ Merged upstream
+>
+> Both directions were **reviewed and merged into 10xEngineers' official
+> Infinite-ISP `main`** on 2026-11-19:
+>
+> | PR | Upstream merge commit |
+> |---|---|
+> | [#62](https://github.com/10x-Engineers/Infinite-ISP/pull/62) Denoise acceleration (2.2×, bit-identical) | [`c453a47`](https://github.com/10x-Engineers/Infinite-ISP/commit/c453a47cbc20ddf05689ec0773945c1ab7729445) |
+> | [#63](https://github.com/10x-Engineers/Infinite-ISP/pull/63) Camera-level CCM calibration (ΔE2000 10.6 → 3.3) | [`2780412`](https://github.com/10x-Engineers/Infinite-ISP/commit/2780412f182c482316470ac762f1787f416fe57b) |
+>
+> The denoise acceleration and the new CCM matrix are now part of the upstream
+> project; this repository retains the full derivation, verification scripts and
+> rendered comparisons behind them.
 
 > This repository is a **derivative work**. See [ORIGINAL.md](ORIGINAL.md) for the
 > exact baseline, the list of modified files, and the attribution/licensing notes.
@@ -209,6 +223,12 @@ Full rationale in [`scripts/README.md`](scripts/README.md) → "Render configura
 
 ## Reproduce
 
+> **Shortcut:** both changes are already in upstream
+> [`10x-Engineers/Infinite-ISP`](https://github.com/10x-Engineers/Infinite-ISP)
+> `main` (since 2026-11-19), so cloning upstream latest gives you the optimized
+> pipeline directly. The steps below are for reproducing the numbers from this
+> repository against the original (pre-merge) baseline.
+
 ```bash
 # 1) apply the denoise acceleration (bit-identical):
 #    patches/noise_reduction_2d/non_local_means.py       -> modules/noise_reduction_2d/
@@ -217,7 +237,7 @@ pip install -r requirements.txt          # includes opencv-python (new dependenc
 
 # 2) apply the CCM calibration (configuration-only):
 #    write color_correction_matrix from config/ccm_end2end_g100_n3_raw.yml
-#    into configs.yml, and set color_saturation_enhancement.saturation_gain: 1.0
+#    into configs.yml, and set saturation_enhancement.saturation_gain: 1.0
 #
 #    to reproduce the numbers/figures in this repo, also set the render
 #    configuration they were measured under:

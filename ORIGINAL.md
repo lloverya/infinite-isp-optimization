@@ -1,7 +1,7 @@
 # Original project & modification declaration
 
 This repository is a **derivative work** of the open-source
-[Infinite-ISP reference model](https://github.com/10xEngineersTech/Infinite-ISP_ReferenceModel)
+[Infinite-ISP reference model](https://github.com/10x-Engineers/Infinite-ISP)
 (Python), released under the **Apache License 2.0** by 10xEngineers
 (Copyright 2024). The upstream license ([LICENSE](LICENSE)) and attribution
 ([NOTICE](NOTICE)) are retained unchanged, as required by Apache-2.0 §4.
